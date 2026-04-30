@@ -6,6 +6,7 @@
 <title>BARQR — dinodino studio</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jsQR/1.4.0/jsQR.min.js"></script>
+<script src="https://unpkg.com/@zxing/library@0.19.1/umd/index.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/JsBarcode/3.11.5/JsBarcode.all.min.js"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Space+Mono:wght@400;700&family=Courier+Prime:wght@400;700&family=Unbounded:wght@700;900&display=swap" rel="stylesheet">
@@ -597,15 +598,44 @@ function stopCam(){
   document.getElementById('btn-cam-stop').style.display='none';
   document.getElementById('scan-ln').classList.remove('on');
 }
+let zxingReader=null;
+function getZxing(){
+  if(!zxingReader){
+    const hints=new Map();
+    const formats=[
+      ZXing.BarcodeFormat.QR_CODE,ZXing.BarcodeFormat.EAN_13,ZXing.BarcodeFormat.EAN_8,
+      ZXing.BarcodeFormat.CODE_128,ZXing.BarcodeFormat.CODE_39,
+      ZXing.BarcodeFormat.UPC_A,ZXing.BarcodeFormat.ITF,ZXing.BarcodeFormat.DATA_MATRIX
+    ];
+    hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS,formats);
+    hints.set(ZXing.DecodeHintType.TRY_HARDER,true);
+    zxingReader=new ZXing.MultiFormatReader();
+    zxingReader.setHints(hints);
+  }
+  return zxingReader;
+}
+function decodeFromCanvas(canvas){
+  const ctx=canvas.getContext('2d');
+  const d=ctx.getImageData(0,0,canvas.width,canvas.height);
+  const lum=new ZXing.RGBLuminanceSource(d.data,canvas.width,canvas.height);
+  const bmp=new ZXing.BinaryBitmap(new ZXing.HybridBinarizer(lum));
+  try{
+    const result=getZxing().decode(bmp);
+    return result.getText();
+  }catch(e){
+    // fallback jsQR for QR
+    const code=jsQR(d.data,d.width,d.height,{inversionAttempts:'attemptBoth'});
+    return code?code.data:null;
+  }
+}
 function scanFrame(vid){
   if(vid.readyState!==vid.HAVE_ENOUGH_DATA)return;
   const c=document.getElementById('dec-canvas');
   c.width=vid.videoWidth;c.height=vid.videoHeight;
   const ctx=c.getContext('2d');ctx.drawImage(vid,0,0);
-  const d=ctx.getImageData(0,0,c.width,c.height);
-  const code=jsQR(d.data,d.width,d.height,{inversionAttempts:'dontInvert'});
-  if(code){
-    document.getElementById('cam-res-txt').textContent=code.data;
+  const result=decodeFromCanvas(c);
+  if(result){
+    document.getElementById('cam-res-txt').textContent=result;
     document.getElementById('cam-res').classList.add('show');
     stopCam();
   }
@@ -624,14 +654,22 @@ function processFile(file){
     const prev=document.getElementById('up-prev');prev.src=e.target.result;prev.style.display='block';
     const img=new Image();
     img.onload=()=>{
-      const c=document.getElementById('dec-canvas');c.width=img.width;c.height=img.height;
-      const ctx=c.getContext('2d');ctx.drawImage(img,0,0);
-      const d=ctx.getImageData(0,0,c.width,c.height);
-      const code=jsQR(d.data,d.width,d.height,{inversionAttempts:'attemptBoth'});
-      if(code){
-        document.getElementById('up-res-txt').textContent=code.data;
+      const c=document.getElementById('dec-canvas');
+      // Try at multiple scales for better detection
+      const scales=[1,1.5,2,0.75];
+      let result=null;
+      for(const scale of scales){
+        c.width=Math.round(img.width*scale);
+        c.height=Math.round(img.height*scale);
+        const ctx=c.getContext('2d');
+        ctx.drawImage(img,0,0,c.width,c.height);
+        result=decodeFromCanvas(c);
+        if(result)break;
+      }
+      if(result){
+        document.getElementById('up-res-txt').textContent=result;
         document.getElementById('up-res').classList.add('show');
-      }else{showMsg('up-err','Kode tidak terdeteksi. Coba gambar lebih jelas atau pencahayaan lebih baik.','err');}
+      }else{showMsg('up-err','Kode tidak terdeteksi. Pastikan gambar jelas, tidak buram, dan pencahayaan cukup.','err');}
     };img.src=e.target.result;
   };r.readAsDataURL(file);
 }
